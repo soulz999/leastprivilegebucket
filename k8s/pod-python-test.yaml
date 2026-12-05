@@ -1,0 +1,92 @@
+# Manual IRSA test: no webhook, so the web identity token is projected by hand.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-test-script
+  namespace: claude-lab
+data:
+  test.py: |
+    import base64, json, os, sys
+    import boto3
+    from botocore.exceptions import ClientError
+
+    BUCKET = "claude-lab-data-1eab861a"
+    OTHER = "k3s-oidc-1eab861a"  # a bucket the role must NOT be able to use
+
+    def step(msg):
+        print(f"\n== {msg}", flush=True)
+
+    # 1. What does the token say? 'iss' must equal the OIDC provider URL.
+    step("token claims")
+    tok = open(os.environ["AWS_WEB_IDENTITY_TOKEN_FILE"]).read().strip()
+    claims = json.loads(base64.urlsafe_b64decode(tok.split(".")[1] + "=="))
+    for k in ("iss", "aud", "sub"):
+        print(f"{k}: {claims.get(k)}")
+
+    # 2. Who does AWS think we are? (boto3 uses AWS_ROLE_ARN + token file)
+    step("sts get-caller-identity")
+    try:
+        print(boto3.client("sts").get_caller_identity()["Arn"])
+    except ClientError as e:
+        print("FAILED:", e.response["Error"]["Message"])
+        sys.exit(1)
+
+    s3 = boto3.client("s3")
+
+    step("write + read in the team bucket (expected: OK)")
+    s3.put_object(Bucket=BUCKET, Key="hello.txt", Body=b"hello from claude-lab/s3-demo")
+    print(s3.get_object(Bucket=BUCKET, Key="hello.txt")["Body"].read().decode())
+
+    step("list the team bucket (expected: OK)")
+    print([o["Key"] for o in s3.list_objects_v2(Bucket=BUCKET).get("Contents", [])])
+
+    step("delete in the team bucket (expected: AccessDenied)")
+    try:
+        s3.delete_object(Bucket=BUCKET, Key="hello.txt"); print("UNEXPECTED: deleted")
+    except ClientError as e:
+        print(e.response["Error"]["Code"])
+
+    step("read another bucket (expected: AccessDenied)")
+    try:
+        s3.get_object(Bucket=OTHER, Key="keys.json"); print("UNEXPECTED: allowed")
+    except ClientError as e:
+        print(e.response["Error"]["Code"])
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: s3-test
+  namespace: claude-lab
+spec:
+  serviceAccountName: s3-demo
+  restartPolicy: Never
+  containers:
+    - name: python
+      image: python:3.12-slim
+      # Installs boto3, then idles so you can `kubectl exec` in and write code.
+      # The ready-made script is at /scripts/test.py if you want to run it.
+      command: ["sh", "-c", "pip install -q boto3 && python -c 'import signal; signal.pause()'"]
+      env:
+        - name: AWS_ROLE_ARN
+          value: arn:aws:iam::123456789012:role/claude-lab-s3-access
+        - name: AWS_WEB_IDENTITY_TOKEN_FILE
+          value: /var/run/secrets/eks.amazonaws.com/serviceaccount/token
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+      volumeMounts:
+        - name: aws-iam-token
+          mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
+          readOnly: true
+        - name: script
+          mountPath: /scripts
+  volumes:
+    - name: aws-iam-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: sts.amazonaws.com
+              expirationSeconds: 3600
+              path: token
+    - name: script
+      configMap:
+        name: s3-test-script
