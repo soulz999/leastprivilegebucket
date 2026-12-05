@@ -1,6 +1,12 @@
+data "aws_partition" "current" {}
+
 locals {
   bucket_name = join("-", compact([var.team, "data", var.bucket_suffix]))
-  role_name   = "${var.team}-s3-access"
+
+  # Built from the name, not read from aws_s3_bucket.this.arn: this way the
+  # policy JSON is known at plan time, so a reviewer can read it in the plan.
+  bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::${local.bucket_name}"
+  role_name  = "${var.team}-s3-access"
 
   # The OIDC condition keys use the issuer without the "https://" scheme.
   oidc_issuer = trimprefix(var.oidc_issuer_url, "https://")
@@ -45,7 +51,7 @@ data "aws_iam_policy_document" "bucket_access" {
     sid       = "ReadWriteObjects"
     effect    = "Allow"
     actions   = local.object_actions
-    resources = ["${aws_s3_bucket.this.arn}/*"]
+    resources = ["${local.bucket_arn}/*"]
   }
 
   # Without ListBucket, GetObject on a missing key returns 403 instead of 404.
@@ -53,7 +59,7 @@ data "aws_iam_policy_document" "bucket_access" {
     sid       = "ListBucket"
     effect    = "Allow"
     actions   = ["s3:ListBucket"]
-    resources = [aws_s3_bucket.this.arn]
+    resources = [local.bucket_arn]
   }
 }
 

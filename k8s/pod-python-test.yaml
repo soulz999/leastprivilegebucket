@@ -11,7 +11,9 @@ data:
     from botocore.exceptions import ClientError
 
     BUCKET = "claude-lab-data-1eab861a"
-    OTHER = "k3s-oidc-1eab861a"  # a bucket the role must NOT be able to use
+    # Another bucket the role must NOT be able to use. Its two OIDC files are
+    # public on purpose, so test an operation that public access does not allow.
+    OTHER = "k3s-oidc-1eab861a"
 
     def step(msg):
         print(f"\n== {msg}", flush=True)
@@ -46,9 +48,9 @@ data:
     except ClientError as e:
         print(e.response["Error"]["Code"])
 
-    step("read another bucket (expected: AccessDenied)")
+    step("list another bucket (expected: AccessDenied)")
     try:
-        s3.get_object(Bucket=OTHER, Key="keys.json"); print("UNEXPECTED: allowed")
+        s3.list_objects_v2(Bucket=OTHER); print("UNEXPECTED: allowed")
     except ClientError as e:
         print(e.response["Error"]["Code"])
 ---
